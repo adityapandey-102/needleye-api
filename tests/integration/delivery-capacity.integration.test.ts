@@ -32,10 +32,17 @@ describe("delivery-day capacity (integration)", () => {
   let authA: string;
   let authMaster: string;
 
-  /** A random date in 2031-2040 -- collision-free in practice, and never "today". */
-  function uniqueDate(): string {
-    const day = Math.floor(Math.random() * 3650);
-    return new Date(Date.UTC(2031, 0, 1) + day * 86_400_000).toISOString().slice(0, 10);
+  /**
+   * A random date in 2031-2040 with NO orders on it yet, never "today". Random
+   * alone isn't enough: other runs (tests/rbac-matrix.mjs keeps its orders) leave
+   * orders on far-future days, and a test landing on one counts them too.
+   */
+  async function uniqueDate(): Promise<string> {
+    for (;;) {
+      const day = Math.floor(Math.random() * 3650);
+      const date = new Date(Date.UTC(2031, 0, 1) + day * 86_400_000).toISOString().slice(0, 10);
+      if ((await countOn(date)) === 0) return date;
+    }
   }
 
   function record(dueDate: string, designerId = designerA.id): NewOrderRecord {
@@ -125,7 +132,7 @@ describe("delivery-day capacity (integration)", () => {
   });
 
   it("GET /orders/delivery-load counts EVERY order on a day, shop-wide -- not just the caller's", async () => {
-    const day = uniqueDate();
+    const day = await uniqueDate();
     // Designer B's orders: designer A can't see these orders, but must see the day's load.
     const [firstB] = await fillDay(day, 3, designerB.id);
 
@@ -154,7 +161,7 @@ describe("delivery-day capacity (integration)", () => {
   });
 
   it("refuses a full day with 409 DELIVERY_DAY_FULL -- then books it with the PM confirmation, audited", async () => {
-    const day = uniqueDate();
+    const day = await uniqueDate();
     await fillDay(day, capacity);
 
     const refused = await post(day);
@@ -173,16 +180,16 @@ describe("delivery-day capacity (integration)", () => {
   });
 
   it("does not record an override when the confirmation was sent for a day that had room", async () => {
-    const day = uniqueDate();
+    const day = await uniqueDate();
     const res = await post(day, { confirmedWithProductionManager: true });
     expect(res.status).toBe(201);
     expect(await overrideAudits((res.body as { order: { id: string } }).order.id)).toHaveLength(0);
   });
 
   it("edits: keeping a full day's date is never blocked; moving an order ONTO a full day is", async () => {
-    const full = uniqueDate();
+    const full = await uniqueDate();
     const [onFullDay] = await fillDay(full, capacity);
-    const [elsewhere] = await fillDay(uniqueDate(), 1);
+    const [elsewhere] = await fillDay(await uniqueDate(), 1);
 
     // The edit form resends every field, date included -- must not be blocked.
     const keep = await request(app)
@@ -211,7 +218,7 @@ describe("delivery-day capacity (integration)", () => {
     // slot, and waits before committing. A real booking arriving meanwhile must
     // block on the lock, then count the committed slot -> 409. Without the lock
     // it would read the stale 9-of-10, succeed, and the day would end at 11.
-    const day = uniqueDate();
+    const day = await uniqueDate();
     await fillDay(day, capacity - 1);
 
     let lockTaken!: () => void;
