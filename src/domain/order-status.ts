@@ -160,14 +160,17 @@ export const PIPELINE_STAGE_GROUPS: Record<PipelineGroup, GranularStatus[]> = {
 export type StageMoveRefusal = "same_stage" | "backward" | "deliver_requires_ready";
 
 /**
- * The flow's shape rules, independent of who is asking:
+ * The flow's shape rules:
  *   - same stage           -> refused (idempotency / concurrent double-advance)
  *   - into Delivered       -> only from Ready
  *   - backwards            -> only Ready -> Alteration (the alteration loop)
  *   - any other forward move is fine (skips are checked against the role separately)
+ * With `free` (a role holding orders:status:any, ADR 0009) only the first rule
+ * applies: any stage to any other stage.
  */
-export function stageMoveRefusal(from: GranularStatus, to: GranularStatus): StageMoveRefusal | null {
+export function stageMoveRefusal(from: GranularStatus, to: GranularStatus, free = false): StageMoveRefusal | null {
   if (from === to) return "same_stage";
+  if (free) return null;
   if (to === "delivered" && from !== READY_STATUS) return "deliver_requires_ready";
   if (STAGE_ORDER[to] < STAGE_ORDER[from]) {
     return from === READY_STATUS && to === ALARMING_STATUS ? null : "backward";

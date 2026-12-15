@@ -2,6 +2,7 @@ import {
   GRANULAR_STATUS_VALUES,
   getCapabilityScope,
   granularLabel,
+  hasCapability,
   stageCapability,
   stageIndex,
   stageMoveRefusal,
@@ -27,7 +28,13 @@ import type { GranularStatus, Role } from "../../../domain";
  * read and compared inside the same row-locked transaction that writes -- so
  * DrizzleOrdersRepository.updateStatus runs them there, not the service.
  */
+/** Owner / designer / accountant (orders:status:any, ADR 0009): any stage to any stage. */
+export function canMoveStagesFreely(role: Role): boolean {
+  return hasCapability(role, "orders:status:any");
+}
+
 export function assertCanChangeStage(role: Role, newStatus: GranularStatus): void {
+  if (canMoveStagesFreely(role)) return;
   const capability = stageCapability(newStatus);
   if (getCapabilityScope(role, capability) === false) {
     throw new ForbiddenError(
@@ -52,6 +59,7 @@ export function assertCanChangeStage(role: Role, newStatus: GranularStatus): voi
  * between, so this is a no-op for it and the forward-only check reports it.
  */
 export function assertCanSkipStages(role: Role, from: GranularStatus, to: GranularStatus): void {
+  if (canMoveStagesFreely(role)) return;
   const fromIndex = stageIndex(from);
   const toIndex = stageIndex(to);
   for (const stage of GRANULAR_STATUS_VALUES) {
@@ -71,10 +79,11 @@ export function assertCanSkipStages(role: Role, from: GranularStatus, to: Granul
  * The flow's shape (ADR 0008): forward-only except Ready -> Alteration, and
  * Delivered only from Ready. Both 409s -- the move is valid in principle but
  * not from where the order is now. The database trigger
- * orders_guard_stage_change enforces the same two rules underneath.
+ * orders_guard_stage_change enforces the Delivered rule underneath. `free`
+ * (orders:status:any, ADR 0009) lifts both, leaving only "already there".
  */
-export function assertStageMove(from: GranularStatus, to: GranularStatus): void {
-  switch (stageMoveRefusal(from, to)) {
+export function assertStageMove(from: GranularStatus, to: GranularStatus, free = false): void {
+  switch (stageMoveRefusal(from, to, free)) {
     case "same_stage":
       throw new ConflictError(`This order is already at "${granularLabel(from)}".`, ERROR_CODES.ORDER_STATUS_NOT_FORWARD);
     case "deliver_requires_ready":

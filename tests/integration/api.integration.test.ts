@@ -423,27 +423,28 @@ describe("API endpoints (integration)", () => {
     expect(patch.status).toBe(200);
     expect((patch.body as { order: { productionStatus: string } }).order.productionStatus).toBe("design_approved");
 
-    // ...but can't jump from there to Cutting: that passes over Production
-    // Manager Received, a stage a designer can't set. (This test previously
-    // asserted that jump SUCCEEDED -- it was the skip gap, now closed.)
+    // ...and, as a designer, may jump straight to Cutting past Production
+    // Manager Received: designers move freely between stages (ADR 0009).
     const skip = await request(app).patch(`/api/v1/orders/${orderId}/status`).set("Authorization", auth).send({ status: "cutting" });
-    expect(skip.status).toBe(403);
-    expect((skip.body as { code: string }).code).toBe("ORDER_STATUS_TRANSITION_FORBIDDEN");
-    // Rolled back -- the order is still at Design Approved, no stray history row.
-    const after = await request(app).get(`/api/v1/orders/${orderId}`).set("Authorization", auth);
-    expect((after.body as { order: { productionStatus: string } }).order.productionStatus).toBe("design_approved");
+    expect(skip.status).toBe(200);
+    expect((skip.body as { order: { productionStatus: string } }).order.productionStatus).toBe("cutting");
   });
 
-  it("enforces forward-only, idempotent, concurrency-safe status changes", async () => {
+  it("enforces forward-only, idempotent, concurrency-safe status changes (for the roles that are tiered)", async () => {
     const owner = await createFixtureUser("owner_manager", "FO Owner");
     const master = await createFixtureUser("master_tailor", "FO Master");
-    createdUserIds.push(owner.id, master.id);
+    const pm = await createFixtureUser("production_manager", "FO PM");
+    createdUserIds.push(owner.id, master.id, pm.id);
     const session = await authProvider.signInWithPassword(owner.email, owner.password);
-    const auth = `Bearer ${session.accessToken}`;
+    const ownerAuth = `Bearer ${session.accessToken}`;
+    // The production manager keeps the forward-only flow; owner / designer /
+    // accountant move freely (ADR 0009, asserted at the end).
+    const pmSession = await authProvider.signInWithPassword(pm.email, pm.password);
+    const auth = `Bearer ${pmSession.accessToken}`;
 
     const createRes = await request(app)
       .post("/api/v1/orders")
-      .set("Authorization", auth)
+      .set("Authorization", ownerAuth)
       .send({
         customerName: "Forward Only Customer",
         phone: "9000000050",
@@ -481,5 +482,13 @@ describe("API endpoints (integration)", () => {
     ]);
     const statuses = [a.status, b.status].sort();
     expect(statuses).toEqual([200, 409]);
+
+    // The owner moves freely: backwards, Delivered without Ready, and back out
+    // of Delivered -- only the stage it's already at is refused.
+    const move = (status: string) => request(app).patch(`/api/v1/orders/${orderId}/status`).set("Authorization", ownerAuth).send({ status });
+    expect((await move("design_approved")).status).toBe(200);
+    expect((await move("delivered")).status).toBe(200);
+    expect((await move("delivered")).status).toBe(409);
+    expect((await move("hand_work")).status).toBe(200);
   });
 });

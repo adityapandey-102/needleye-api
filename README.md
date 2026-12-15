@@ -32,7 +32,7 @@ schedule.
 
 ```bash
 npm install
-npx supabase@2.117.0 start -x imgproxy,edge-runtime,logflare,vector
+npx supabase@3.2.0 start -x imgproxy,edge-runtime,logflare,vector
 # ⤷ prints ANON_KEY / SERVICE_ROLE_KEY
 # The version is pinned and four unused containers excluded -- see
 # "Local stack maintenance" below for why, and how to upgrade.
@@ -47,7 +47,7 @@ npm run dev
 # ⤷ http://localhost:4000, liveness at /health, readiness (DB-checked) at /health/ready, interactive API docs at /api-docs
 ```
 
-Stop the stack with `npx supabase@2.117.0 stop` (data persists); `npx supabase@2.117.0 db reset` wipes and re-applies all migrations from `supabase/migrations/`. **Always include the version** -- see "Local stack maintenance".
+Stop the stack with `npx supabase@3.2.0 stop` (data persists); `npx supabase@3.2.0 db reset` wipes and re-applies all migrations from `supabase/migrations/`. **Always include the version** -- see "Local stack maintenance".
 
 Or, once `.env` is filled in, **one command** does the whole local bring-up
 (start Postgres/Auth/Storage, apply any pending migrations, seed dev data,
@@ -177,6 +177,9 @@ module, the public enquiry form and the Ledger Activity export.
 `0008-ledger-integrity-pricing-and-stages.md` is the ledger-integrity programme
 (five phases): the Marking and Ready stages, Delivered only from Ready, the
 pricing and payment rules, split audit logs, ledger totals and closing the books.
+`0009-free-stage-movement.md`: Owner, Designer and Accountant may move an order
+from any stage to any stage (backwards, past tiers, into and out of Delivered);
+the stage rules above still apply to everyone else.
 
 ### Module conversion history
 
@@ -772,6 +775,16 @@ offers) never suggests Alteration. Re-applying the current stage is a no-op
 (no duplicate history row) and blocks reverts, and the row lock serialises two
 people advancing the same order at once (the loser gets the same 409) — see the
 concurrency integration test asserting `[200, 409]`.
+
+**Free stage movement for Owner, Designer and Accountant (ADR 0009).** Those
+three roles hold `orders:status:any`: they may move any order from any stage to
+any other -- backwards, past tiers they don't hold, straight to Delivered, and
+back out of Delivered. Only the stage the order is already at is refused (409,
+so a double scan stays harmless), and Delivered still needs a price. The tiers,
+forward-only flow and no-skip rule below now apply to the production manager,
+master tailor and worker. For a free move the repository sets
+`needleye.free_stage_move = 'on'` for that transaction only, which is the one
+case the database's Delivered-from-Ready trigger lets through.
 
 **No skipping past a gated stage.** A tier used to be enforced only for moving
 *into* a stage, never for jumping *over* it — so a designer could go Design

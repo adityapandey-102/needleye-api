@@ -10,7 +10,10 @@
  *     gated by ROLE ONLY -- the old "must be assigned to the order" rule is gone;
  *   - forward-only status flow (backward or repeated stage -> 409);
  *   - no skipping: a forward jump can't pass over a stage the role couldn't
- *     set itself (e.g. designer Design Approved -> Falls/Kutchu over PM Received);
+ *     set itself (e.g. master tailor Design Approved -> Falls/Kutchu over PM Received);
+ *   - EXCEPT owner / designer / accountant (orders:status:any, ADR 0009): any
+ *     stage to any stage, backwards and into / out of Delivered -- only the
+ *     same stage is refused;
  *   - Production Manager = designer-like but sees/edits EVERY order;
  *   - Worker = production-tier status changes, nothing else (not QC /
  *     Alteration / Delivered -- those are finalization-tier, and neither is
@@ -309,36 +312,37 @@ async function main() {
   // Status tiers + forward-only. ORDER-SENSITIVE: each successful call advances
   // the fixture order, so these run as one scripted journey from design_pending.
   // ---------------------------------------------------------------------------
-  console.log("\n--- status tier: design (owner / designer / PM) ---");
+  // The tier rules below are proven with the roles that still have them --
+  // production manager, master tailor, worker. Owner / designer / accountant
+  // move freely (ADR 0009); see "free stage movement" after this journey.
+  console.log("\n--- status tier: design (PM; owner / designer / accountant move freely) ---");
   check("PATCH status -> design_approved as master_tailor -> 403", await setStatus(orderId, "design_approved", masterAToken), 403);
-  check("PATCH status -> design_approved as accountant -> 403", await setStatus(orderId, "design_approved", accountantToken), 403);
   check("PATCH status -> design_approved as worker -> 403", await setStatus(orderId, "design_approved", workerToken), 403);
   check("PATCH status -> design_approved as designer -> 200", await setStatus(orderId, "design_approved", designerAToken), 200);
 
   console.log("\n--- no skipping past a stage the role can't set ---");
-  // The order is at Design Approved. A designer CAN set Falls/Kutchu, but not
-  // PM Received, which sits between -- so the jump must be refused, not allowed.
+  // The order is at Design Approved. A master tailor CAN set Falls/Kutchu, but
+  // not PM Received, which sits between -- so the jump must be refused.
   check(
-    "PATCH status -> falls_kutchu as designer (would skip PM Received) -> 403",
-    await setStatus(orderId, "falls_kutchu", designerAToken),
+    "PATCH status -> falls_kutchu as master_tailor (would skip PM Received) -> 403",
+    await setStatus(orderId, "falls_kutchu", masterAToken),
     403,
   );
 
-  console.log("\n--- status tier: pm_received (owner / production_manager ONLY) ---");
-  check("PATCH status -> production_manager_received as designer -> 403", await setStatus(orderId, "production_manager_received", designerAToken), 403);
+  console.log("\n--- status tier: pm_received (production_manager; not the floor) ---");
+  check("PATCH status -> production_manager_received as worker -> 403", await setStatus(orderId, "production_manager_received", workerToken), 403);
   check("PATCH status -> production_manager_received as master_tailor -> 403", await setStatus(orderId, "production_manager_received", masterAToken), 403);
   check("PATCH status -> production_manager_received as production_manager -> 200", await setStatus(orderId, "production_manager_received", pmToken), 200);
 
   console.log("\n--- forward-only flow ---");
-  check("PATCH status backwards -> design_approved as designer -> 409", await setStatus(orderId, "design_approved", designerAToken), 409);
+  check("PATCH status backwards -> design_approved as production_manager -> 409", await setStatus(orderId, "design_approved", pmToken), 409);
 
-  console.log("\n--- status tier: production (everyone on the floor, not the accountant) ---");
+  console.log("\n--- status tier: production (everyone on the floor) ---");
   check("PATCH status -> cutting as UNASSIGNED master_tailor -> 200 (no assignment rule)", await setStatus(orderId, "cutting", masterBToken), 200);
   check("PATCH status -> stitching as worker -> 200", await setStatus(orderId, "stitching", workerToken), 200);
   check("PATCH status -> stitching again (same stage) -> 409 (idempotent by rejection)", await setStatus(orderId, "stitching", designerAToken), 409);
-  check("PATCH status -> finishing as accountant -> 403", await setStatus(orderId, "finishing", accountantToken), 403);
 
-  console.log("\n--- status tier: finalization (owner / designer / PM -- not the floor) ---");
+  console.log("\n--- status tier: finalization (PM -- not the floor) ---");
   // The order is at Stitching.
   check("PATCH status -> quality_check as master_tailor -> 403", await setStatus(orderId, "quality_check", masterAToken), 403);
   check("PATCH status -> quality_check as worker -> 403", await setStatus(orderId, "quality_check", workerToken), 403);
@@ -354,12 +358,12 @@ async function main() {
     200,
   );
   check("PATCH status -> alteration from Ready as designer -> 200 (the one way back)", await setStatus(orderId, "alteration", designerAToken), 200);
-  check("PATCH status -> delivered from Alteration as owner -> 409 (only from Ready)", await setStatus(orderId, "delivered", ownerToken), 409);
-  check("PATCH status -> quality_check from Alteration as owner -> 409 (no other way back)", await setStatus(orderId, "quality_check", ownerToken), 409);
+  check("PATCH status -> delivered from Alteration as production_manager -> 409 (only from Ready)", await setStatus(orderId, "delivered", pmToken), 409);
+  check("PATCH status -> quality_check from Alteration as production_manager -> 409 (no other way back)", await setStatus(orderId, "quality_check", pmToken), 409);
   check("PATCH status -> ready again as designer -> 200", await setStatus(orderId, "ready", designerAToken), 200);
   check("PATCH status -> delivered as worker -> 403", await setStatus(orderId, "delivered", workerToken), 403);
   check("PATCH status -> delivered from Ready as production_manager -> 200", await setStatus(orderId, "delivered", pmToken), 200);
-  check("PATCH status -> alteration after Delivered as owner -> 409", await setStatus(orderId, "alteration", ownerToken), 409);
+  check("PATCH status -> alteration after Delivered as production_manager -> 409", await setStatus(orderId, "alteration", pmToken), 409);
   check(
     "PATCH a payment after Delivered as owner_manager -> 200 (delivery locks nothing; closed months do)",
     (await req(paymentPath, { method: "PATCH", body: JSON.stringify({ amount: "80.00" }) }, ownerToken)).status,
@@ -370,6 +374,15 @@ async function main() {
     await setPrice(orderId, ownerToken, "6000.00", "Late change"),
     200,
   );
+
+  console.log("\n--- free stage movement: owner / designer / accountant (ADR 0009) ---");
+  // The order is Delivered.
+  check("PATCH status -> stitching out of Delivered as accountant -> 200", await setStatus(orderId, "stitching", accountantToken), 200);
+  check("PATCH status -> stitching again as accountant -> 409 (same stage)", await setStatus(orderId, "stitching", accountantToken), 409);
+  check("PATCH status -> design_pending backwards as designer -> 200", await setStatus(orderId, "design_pending", designerAToken), 200);
+  check("PATCH status -> production_manager_received as designer -> 200 (any tier)", await setStatus(orderId, "production_manager_received", designerAToken), 200);
+  check("PATCH status -> delivered straight from PM Received as owner_manager -> 200", await setStatus(orderId, "delivered", ownerToken), 200);
+  check("PATCH status -> ready out of Delivered as master_tailor -> 403 (still tiered)", await setStatus(orderId, "ready", masterAToken), 403);
 
   console.log("\n--- dashboard + reports ---");
   check("GET /orders/stats as owner_manager -> 200", (await req("/orders/stats", {}, ownerToken)).status, 200);

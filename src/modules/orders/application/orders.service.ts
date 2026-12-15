@@ -11,7 +11,7 @@ import {
 } from "../domain/order-pricing.rules";
 import { canViewPaymentFields } from "../domain/order-visibility.rules";
 import { assertLedgerExportRange, assertLedgerExportSize, LEDGER_EXPORT_MAX_ROWS } from "../domain/ledger-export.rules";
-import { assertCanChangeStage, assertCanSkipStages } from "../domain/order-status.rules";
+import { assertCanChangeStage, assertCanSkipStages, canMoveStagesFreely } from "../domain/order-status.rules";
 import { checkDeliveryDayCapacity, nearCapacityThreshold } from "../domain/delivery-capacity.rules";
 import { toOrderListItemDto, toOrderResponseDto } from "../api/order.presenter";
 import { toOrderStatusHistoryResponseDto } from "../api/order-status-history.presenter";
@@ -254,14 +254,19 @@ export class OrdersService {
    * only ordering, idempotency, concurrency, and the no-skipping rule are
    * enforced atomically inside repository.updateStatus (row-locked), which also
    * 404s a missing order -- so no separate existence read is needed here.
+   * Owner / designer / accountant move freely (any stage -> any stage, ADR 0009).
    */
   async updateStatus(ctx: AuthContext, orderId: string, status: GranularStatus): Promise<OrderResponseDto> {
     const role = ctx.profile.role;
     assertCanChangeStage(role, status);
 
     // The stage-history row (from -> to, who) is the record of the move -- written in the same transaction.
-    const entity = await this.ordersRepository.updateStatus(orderId, status, ctx.authUserId, (current) =>
-      assertCanSkipStages(role, current, status),
+    const entity = await this.ordersRepository.updateStatus(
+      orderId,
+      status,
+      ctx.authUserId,
+      (current) => assertCanSkipStages(role, current, status),
+      canMoveStagesFreely(role),
     );
     const amountPaid = await this.ordersRepository.sumPaymentsForOrder(orderId);
     return toOrderResponseDto(entity, amountPaid, ctx.profile.role, await this.signImageUrls([entity]));

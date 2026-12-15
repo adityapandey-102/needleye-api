@@ -168,11 +168,14 @@ describe("Users & reports (integration)", () => {
     expect(await ids("delivered_this_month")).toEqual([deliveredNow]);
   });
 
-  it("refuses Delivered from anything but Ready -- in the API and in the database itself", async () => {
-    const token = await ownerToken();
+  it("refuses Delivered from anything but Ready for a tiered role -- in the API and in the database itself", async () => {
+    // A production manager keeps the Ready-first rule; owner / designer /
+    // accountant don't (ADR 0009, checked at the end).
     const designer = await createFixtureUser("designer", "Guard Designer");
     const master = await createFixtureUser("master_tailor", "Guard Master");
-    createdUserIds.push(designer.id, master.id);
+    const pm = await createFixtureUser("production_manager", "Guard PM");
+    createdUserIds.push(designer.id, master.id, pm.id);
+    const token = (await authProvider.signInWithPassword(pm.email, pm.password)).accessToken;
     const repo = new DrizzleOrdersRepository();
     const o = await repo.create({
       customerName: "Guard", phone: "9000000000", billNumber: `GUARD-${Date.now()}`,
@@ -204,6 +207,17 @@ describe("Users & reports (integration)", () => {
     }
     const history = await repo.listStatusHistory(o.id);
     expect(history.map((h) => h.status).slice(0, 4)).toEqual(["delivered", "ready", "alteration", "ready"]);
+
+    // A free move (designer): out of Delivered, then Delivered straight from
+    // Cutting -- the database guard lets it through only for that move...
+    const designerToken = (await authProvider.signInWithPassword(designer.email, designer.password)).accessToken;
+    const freeMove = (status: string) =>
+      request(app).patch(`/api/v1/orders/${o.id}/status`).set("Authorization", `Bearer ${designerToken}`).send({ status });
+    expect((await freeMove("cutting")).status).toBe(200);
+    expect((await freeMove("delivered")).status).toBe(200);
+    // ...and the flag doesn't outlive it: a direct write is refused again.
+    expect((await freeMove("stitching")).status).toBe(200);
+    await expect(db.update(orders).set({ productionStatus: "delivered" }).where(eq(orders.id, o.id))).rejects.toThrow();
   });
 
   it("accepts a bucket filter on GET /orders", async () => {

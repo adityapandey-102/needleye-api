@@ -17,6 +17,9 @@ export const CAPABILITIES = [
   "orders:status:pm_received", //     Production Manager Received
   "orders:status:production", //      Falls/Kutchu ... Finishing
   "orders:status:finalization", //    Quality Check / Trail, Alteration, Delivered
+  // Free movement: any stage -> any stage (backwards, skipping tiers, into and
+  // out of Delivered). Holders ignore the four tiers above and the flow shape.
+  "orders:status:any",
   "payments:manage", // record a payment
   "payments:correct", // edit or delete a recorded payment (before delivery only)
   "payments:read",
@@ -145,6 +148,19 @@ export const CAPABILITY_MATRIX: Record<Capability, Record<Role, CapabilityScope>
     master_tailor: false,
     accountant: false,
     production_manager: true,
+    worker: false,
+  },
+  // Free stage movement (owner / designer / accountant): any order from any
+  // stage to any stage, including backwards, past tiers they don't hold, and
+  // into or out of Delivered. Only "already at that stage" (a double scan) and
+  // "Delivered needs a price" still apply. Everyone else keeps the tiers above
+  // and the forward-only flow. See ADR 0009.
+  "orders:status:any": {
+    owner_manager: true,
+    designer: true,
+    master_tailor: false,
+    accountant: true,
+    production_manager: false,
     worker: false,
   },
   // Recording a payment: the designer on their own orders (they collect money

@@ -331,7 +331,9 @@ export interface OrdersRepositoryPort {
   ): Promise<OrderEntity>;
   /**
    * Updates production_status and appends one order_status_history row,
-   * atomically (one DB transaction, order row locked). Enforces forward-only.
+   * atomically (one DB transaction, order row locked). Enforces forward-only
+   * -- unless `freeMove` (a role holding orders:status:any, ADR 0009), which
+   * allows any stage to any other stage, Delivered included.
    * `assertTransition`, when given, is called with the LOCKED current status
    * before anything is written -- it throws to veto the move (e.g. the
    * no-skipping-past-a-gated-stage rule), rolling the transaction back.
@@ -341,6 +343,7 @@ export interface OrdersRepositoryPort {
     status: GranularStatus,
     changedBy: string,
     assertTransition?: (current: GranularStatus) => void,
+    freeMove?: boolean,
   ): Promise<OrderEntity>;
   listStatusHistory(orderId: string): Promise<OrderStatusHistoryEntity[]>;
   /**

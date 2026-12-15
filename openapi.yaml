@@ -1003,6 +1003,13 @@ paths:
         | `orders:status:production` | Falls/Kutchu ... Finishing (incl. Dyeing, Marking) | owner, designer, PM, master tailor, worker |
         | `orders:status:finalization` | Quality Check / Trail, Alteration, Ready, Delivered | owner, designer, PM |
 
+        **Owner / Designer / Accountant move freely (ADR 0009,
+        `orders:status:any`).** Any stage to any other stage -- backwards,
+        past tiers, straight to Delivered and back out of it. Only the order's
+        current stage (409 `ORDER_STATUS_NOT_FORWARD`) and an unpriced
+        Delivered (409 `ORDER_PRICE_REQUIRED`) are refused. The tiers and
+        the rules below apply to everyone else.
+
         **No skipping past a gated stage.** A forward jump may pass over
         intermediate stages only if the caller could have set each of them --
         so a designer can't go Design Approved -> Falls/Kutchu over PM Received,
@@ -2137,7 +2144,8 @@ components:
         (design / pm_received / production / finalization) -- not by
         assignment -- moves forward only (except Ready -> Alteration),
         reaches Delivered only from Ready, and can't skip past a stage the
-        role couldn't set (see PATCH /orders/{id}/status).
+        role couldn't set; Owner / Designer / Accountant are exempt and move
+        freely (see PATCH /orders/{id}/status, ADR 0009).
       enum:
         - design_pending
         - design_approved

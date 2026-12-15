@@ -916,6 +916,7 @@ export class DrizzleOrdersRepository implements OrdersRepositoryPort {
     status: GranularStatus,
     changedBy: string,
     assertTransition?: (current: GranularStatus) => void,
+    freeMove = false,
   ): Promise<OrderEntity> {
     try {
       await db.transaction(async (tx) => {
@@ -932,9 +933,10 @@ export class DrizzleOrdersRepository implements OrdersRepositoryPort {
         if (!current) throw new NotFoundError("Order not found", ERROR_CODES.ORDER_NOT_FOUND);
 
         // The flow's shape: forward-only except Ready -> Alteration, Delivered
-        // only from Ready. Rejecting the same stage also makes a repeat scan or
-        // a concurrent double-advance a clean 409 (idempotency).
-        assertStageMove(current, status);
+        // only from Ready -- or, for a free move (ADR 0009), anything but the
+        // same stage. Rejecting the same stage also makes a repeat scan or a
+        // concurrent double-advance a clean 409 (idempotency).
+        assertStageMove(current, status, freeMove);
         // Delivered needs a price (ADR 0008) -- judged on the locked row.
         assertPricedForDelivery(status, rows[0]!.total);
 
@@ -943,6 +945,12 @@ export class DrizzleOrdersRepository implements OrdersRepositoryPort {
         // the service: a check made before the lock could see a stale stage. The
         // rule itself stays in the domain layer -- this only enforces it atomically.
         assertTransition?.(current);
+
+        // The database's own guard (orders_guard_stage_change) still refuses
+        // Delivered-not-from-Ready -- except in a transaction that says this move
+        // was authorised as free. set_config(..., true) lasts only until this
+        // transaction ends, so it can't leak to the next query on the connection.
+        if (freeMove) await tx.execute(sql`select set_config('needleye.free_stage_move', 'on', true)`);
 
         // updated_at is deliberately not touched here either -- same trigger as update().
         await tx.update(orders).set({ productionStatus: status, updatedBy: changedBy }).where(eq(orders.id, id));

@@ -1,48 +1,60 @@
 import { describe, expect, it } from "vitest";
-import { assertCanChangeStage, assertCanSkipStages, assertStageMove } from "./order-status.rules";
+import { assertCanChangeStage, assertCanSkipStages, assertStageMove, canMoveStagesFreely } from "./order-status.rules";
 import { ConflictError, ForbiddenError } from "../../../common/errors/app-error";
 import { ERROR_CODES } from "../../../common/errors/error-codes";
 import type { Role } from "../../../domain";
 
-describe("assertCanChangeStage (stage-tier RBAC, no assignment)", () => {
-  it("lets owner_manager move an order into any stage", () => {
-    for (const status of ["design_pending", "production_manager_received", "cutting", "delivered"] as const) {
-      expect(() => assertCanChangeStage("owner_manager", status)).not.toThrow();
+const FREE: Role[] = ["owner_manager", "designer", "accountant"];
+
+describe("free stage movement (orders:status:any, ADR 0009)", () => {
+  it("is exactly owner, designer and accountant", () => {
+    expect(FREE.every(canMoveStagesFreely)).toBe(true);
+    for (const role of ["production_manager", "master_tailor", "worker"] as Role[]) expect(canMoveStagesFreely(role)).toBe(false);
+  });
+
+  it("lets them move an order into ANY stage, whatever its tier", () => {
+    for (const role of FREE) {
+      for (const status of ["design_pending", "production_manager_received", "cutting", "quality_check", "ready", "delivered"] as const) {
+        expect(() => assertCanChangeStage(role, status)).not.toThrow();
+      }
     }
   });
 
-  it("design tier (Design Pending/Approved): owner / designer / PM only", () => {
-    for (const role of ["owner_manager", "designer", "production_manager"] as Role[]) {
-      expect(() => assertCanChangeStage(role, "design_approved")).not.toThrow();
+  it("lets them jump over stages they hold no tier for", () => {
+    for (const role of FREE) {
+      expect(() => assertCanSkipStages(role, "design_approved", "falls_kutchu")).not.toThrow(); // past PM Received
+      expect(() => assertCanSkipStages(role, "design_pending", "delivered")).not.toThrow();
     }
-    for (const role of ["master_tailor", "worker", "accountant"] as Role[]) {
+  });
+});
+
+describe("assertCanChangeStage (stage-tier RBAC for everyone else, no assignment)", () => {
+  it("design tier (Design Pending/Approved): PM -- not master or worker", () => {
+    expect(() => assertCanChangeStage("production_manager", "design_approved")).not.toThrow();
+    for (const role of ["master_tailor", "worker"] as Role[]) {
       expect(() => assertCanChangeStage(role, "design_approved")).toThrow(ForbiddenError);
     }
   });
 
-  it("PM-received tier: owner / PM only", () => {
-    expect(() => assertCanChangeStage("owner_manager", "production_manager_received")).not.toThrow();
+  it("PM-received tier: PM only", () => {
     expect(() => assertCanChangeStage("production_manager", "production_manager_received")).not.toThrow();
-    for (const role of ["designer", "master_tailor", "worker", "accountant"] as Role[]) {
+    for (const role of ["master_tailor", "worker"] as Role[]) {
       expect(() => assertCanChangeStage(role, "production_manager_received")).toThrow(ForbiddenError);
     }
   });
 
-  it("production tier (Falls/Kutchu ... Finishing): everyone on the floor, not the accountant", () => {
+  it("production tier (Falls/Kutchu ... Finishing): everyone on the floor", () => {
     for (const status of ["falls_kutchu", "dyeing", "marking", "cutting", "stitching", "finishing"] as const) {
-      for (const role of ["owner_manager", "designer", "master_tailor", "production_manager", "worker"] as Role[]) {
+      for (const role of ["master_tailor", "production_manager", "worker"] as Role[]) {
         expect(() => assertCanChangeStage(role, status)).not.toThrow();
       }
-      expect(() => assertCanChangeStage("accountant", status)).toThrow(ForbiddenError);
     }
   });
 
-  it("finalization tier (QC / Alteration / Ready / Delivered): owner / designer / PM -- not master, worker, accountant", () => {
+  it("finalization tier (QC / Alteration / Ready / Delivered): PM -- not master or worker", () => {
     for (const status of ["quality_check", "alteration", "ready", "delivered"] as const) {
-      for (const role of ["owner_manager", "designer", "production_manager"] as Role[]) {
-        expect(() => assertCanChangeStage(role, status)).not.toThrow();
-      }
-      for (const role of ["master_tailor", "worker", "accountant"] as Role[]) {
+      expect(() => assertCanChangeStage("production_manager", status)).not.toThrow();
+      for (const role of ["master_tailor", "worker"] as Role[]) {
         expect(() => assertCanChangeStage(role, status)).toThrow(ForbiddenError);
       }
     }
@@ -50,9 +62,9 @@ describe("assertCanChangeStage (stage-tier RBAC, no assignment)", () => {
 });
 
 describe("assertCanSkipStages (no jumping over a stage the role can't set)", () => {
-  it("closes the gap: a designer can't jump Design Approved -> Falls/Kutchu over PM Received", () => {
-    expect(() => assertCanSkipStages("designer", "design_approved", "falls_kutchu")).toThrow(ForbiddenError);
-    expect(() => assertCanSkipStages("designer", "design_approved", "falls_kutchu")).toThrow(
+  it("a master tailor can't jump Design Approved -> Falls/Kutchu over PM Received", () => {
+    expect(() => assertCanSkipStages("master_tailor", "design_approved", "falls_kutchu")).toThrow(ForbiddenError);
+    expect(() => assertCanSkipStages("master_tailor", "design_approved", "falls_kutchu")).toThrow(
       /past the "Production Manager Received" stage/,
     );
   });
@@ -72,9 +84,9 @@ describe("assertCanSkipStages (no jumping over a stage the role can't set)", () 
     // A worker at Finishing can't reach past QC / Alteration -- and can't set
     // Ready itself either (assertCanChangeStage).
     expect(() => assertCanSkipStages("worker", "finishing", "ready")).toThrow(ForbiddenError);
-    expect(() => assertCanSkipStages("designer", "finishing", "ready")).not.toThrow();
+    expect(() => assertCanSkipStages("production_manager", "finishing", "ready")).not.toThrow();
     // QC -> Ready jumps Alteration: fine for anyone who can set Alteration.
-    expect(() => assertCanSkipStages("designer", "quality_check", "ready")).not.toThrow();
+    expect(() => assertCanSkipStages("production_manager", "quality_check", "ready")).not.toThrow();
   });
 
   it("is a no-op for adjacent, same-stage, and backward moves (forward-only reports those)", () => {
@@ -112,5 +124,16 @@ describe("assertStageMove (flow shape, inside the row lock)", () => {
     expect(codeOf(() => assertStageMove("cutting", "cutting"))).toBe(ERROR_CODES.ORDER_STATUS_NOT_FORWARD);
     expect(codeOf(() => assertStageMove("ready", "quality_check"))).toBe(ERROR_CODES.ORDER_STATUS_NOT_FORWARD);
     expect(codeOf(() => assertStageMove("delivered", "ready"))).toBe(ERROR_CODES.ORDER_STATUS_NOT_FORWARD);
+  });
+
+  it("a FREE move allows any stage to any other -- backwards, Delivered from anywhere, out of Delivered", () => {
+    expect(codeOf(() => assertStageMove("cutting", "delivered", true))).toBeNull();
+    expect(codeOf(() => assertStageMove("delivered", "stitching", true))).toBeNull();
+    expect(codeOf(() => assertStageMove("ready", "design_pending", true))).toBeNull();
+    expect(codeOf(() => assertStageMove("design_pending", "ready", true))).toBeNull();
+  });
+
+  it("a FREE move still refuses the stage the order is already at (a double scan)", () => {
+    expect(codeOf(() => assertStageMove("cutting", "cutting", true))).toBe(ERROR_CODES.ORDER_STATUS_NOT_FORWARD);
   });
 });
